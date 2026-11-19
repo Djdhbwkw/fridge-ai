@@ -13,7 +13,7 @@ from collections import defaultdict, deque
 from PIL import Image
 Image.MAX_IMAGE_PIXELS = 40_000_000   # 防止「解壓縮炸彈」圖片吃光記憶體
 import markdown
-from flask import Flask, request, render_template_string
+from flask import Flask, redirect, request, render_template_string
 from google import genai
 from google.genai import types
 
@@ -360,6 +360,19 @@ function fmt(d){
 @app.route("/")
 def home():
     return render_template_string(PAGE, step="upload")
+
+
+@app.route("/recognize", methods=["GET"])
+@app.route("/recipe", methods=["GET"])
+def back_home():
+    # 重新整理、按上一頁或從分頁還原時，瀏覽器會用 GET 打開這兩個網址，直接帶回首頁
+    return redirect("/")
+
+
+@app.errorhandler(404)
+@app.errorhandler(405)
+def not_found(e):
+    return redirect("/")
 
 
 @app.route("/manual")
