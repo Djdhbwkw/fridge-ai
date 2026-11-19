@@ -300,14 +300,36 @@ footer{margin-top:28px;font-size:13px;color:var(--soft)}
 <script>
 function go(f,t,s){document.getElementById('lt').textContent=t;document.getElementById('ls').textContent=s;document.getElementById('load').classList.add('on');var b=f.querySelector('.btn');if(b)b.disabled=true;return true}
 window.addEventListener('pageshow',function(){document.getElementById('load').classList.remove('on');document.querySelectorAll('.btn').forEach(function(b){b.disabled=false})});
-function pick(i){var f=i.files&&i.files[0];if(!f)return;
+var small=null;
+function pick(i){var f=i.files&&i.files[0];if(!f)return;small=null;
  var d=document.getElementById('drop'),p=document.getElementById('pv');
  d.classList.add('has');document.getElementById('fname').textContent=f.name+'（點照片可以換一張）';
  p.style.display='block';p.onerror=function(){p.style.display='none'};
- try{p.src=URL.createObjectURL(f)}catch(e){p.style.display='none'}}
+ var url;try{url=URL.createObjectURL(f);p.src=url}catch(e){p.style.display='none';return}
+ // 先在手機上把照片縮小（長邊 1024），上傳只剩約 100～300KB，4G 也很快
+ var img=new Image();img.onload=function(){try{
+  var k=Math.min(1,1024/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');
+  c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);
+  c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+  c.toBlob(function(b){if(b&&b.size>1000)small=b},'image/jpeg',0.85)}catch(e){}};
+ img.src=url}
+function slowHint(){var n=0;return setInterval(function(){n+=15;var s=document.getElementById('ls');
+ if(n>=60)s.textContent='Google AI 目前比較忙，還在等回覆…（最多約 90 秒）';else if(n>=30)s.textContent='還在處理中，請再等一下…'},15000)}
+function showFail(msg){var l=document.getElementById('load');
+ document.getElementById('lt').textContent=msg;document.getElementById('ls').innerHTML='';
+ var b=document.createElement('button');b.className='btn';b.style.maxWidth='240px';b.textContent='回首頁重試';b.onclick=function(){location.href='/'};
+ document.getElementById('ls').appendChild(b);l.querySelector('.bar').style.display='none'}
 function checkPhoto(f){var i=document.getElementById('photo');
  if(!i.files||!i.files[0]){alert('請先拍照或選一張照片');return false}
- return go(f,'正在看你的冰箱','大約 10～30 秒')}
+ go(f,'正在看你的冰箱','上傳照片中…');
+ if(!small||!window.fetch||!window.FormData){document.getElementById('ls').textContent='大約 10～30 秒';return true}  // 不支援就用原本的方式送出
+ var fd=new FormData();fd.append('photo',small,'photo.jpg');
+ var ctl=window.AbortController?new AbortController():null,t=setTimeout(function(){if(ctl)ctl.abort()},110000),h=slowHint();
+ document.getElementById('ls').textContent='大約 10～30 秒';
+ fetch('/recognize',{method:'POST',body:fd,signal:ctl?ctl.signal:undefined}).then(function(r){return r.text()}).then(function(html){
+  clearTimeout(t);clearInterval(h);document.open();document.write(html);document.close()
+ }).catch(function(){clearTimeout(t);clearInterval(h);showFail('等太久了，網路或 AI 沒有回應')});
+ return false}
 var list=[],exp={};
 function draw(){var c=document.getElementById('chips');if(!c)return;c.innerHTML='';
  if(!list.length){c.innerHTML='<span class="hint">還沒有食材，從下面補上。</span>'}
@@ -320,7 +342,7 @@ function tag(t){var p=document.getElementById('pref');if(p.value.indexOf(t)<0)p.
 function submitRecipe(f){var ni=document.getElementById('newItem');if(ni&&ni.value.trim())addItem();if(!list.length){alert('請至少保留一樣食材');return false}
  document.getElementById('items').value=list.join('\n');
  document.getElementById('expiring').value=list.filter(function(n){return exp[n]}).join(', ');
- return go(f,'正在想今天煮什麼','大約 10～40 秒')}
+ slowHint();return go(f,'正在想今天煮什麼','大約 10～40 秒')}
 (function(){var t=document.getElementById('items');if(t){list=t.value.split('\n').map(function(s){return s.trim()}).filter(Boolean);draw()}
  var r=document.getElementById('recipe');if(!r)return;
  var kids=Array.prototype.slice.call(r.childNodes),cur=null,intro=document.createElement('div'),book=document.createElement('div');
