@@ -84,7 +84,7 @@ def call_ai(contents, config=None, models=None):
                     last_err = e
                     msg = str(e)
                     print(f"[AI 失敗] 模型={model} 耗時 {time.time() - t0:.1f} 秒：{msg[:120]}", flush=True)
-                    if "thinking" in msg.lower() and cfg is fast:
+                    if cfg is fast and ("thinking" in msg.lower() or "INVALID_ARGUMENT" in msg):
                         continue           # 這個模型不支援低思考設定 → 用一般設定再試
                     break                  # 忙線、逾時或其他錯誤 → 換下一個模型
         if round_no == 0:
@@ -100,7 +100,13 @@ def friendly(e):
         return "今天的免費使用次數可能用完了，請稍後再試。"
     if "timed out" in msg.lower() or "timeout" in msg.lower() or "逾時" in msg:
         return "AI 回應太慢，請再試一次。"
-    return "系統暫時發生問題，請稍後再試。"   # 不把內部錯誤細節顯示給使用者（細節記在 Logs）
+    if "API_KEY" in msg or "API key" in msg or "leaked" in msg.lower() or "PERMISSION_DENIED" in msg or "403" in msg:
+        return "AI 金鑰無效或被 Google 停用了，需要到 AI Studio 產生新金鑰，更新 Render 的 GEMINI_API_KEY。（錯誤代碼 KEY）"
+    if "404" in msg or "NOT_FOUND" in msg:
+        return "找不到設定的 AI 模型，請檢查模型名稱。（錯誤代碼 404）"
+    code = re.search(r"\b([45]\d\d)\b", msg)
+    # 不把內部錯誤細節顯示給使用者（細節記在 Logs），只附上錯誤代碼方便查原因
+    return "系統暫時發生問題，請稍後再試。（錯誤代碼 " + (code.group(1) if code else type(e).__name__) + "）"
 
 
 app = Flask(__name__)
