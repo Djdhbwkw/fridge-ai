@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -59,12 +60,12 @@ def _timeout_config(config, seconds):
         return config
 
 
-def call_ai(contents, config=None):
+def call_ai(contents, config=None, models=None):
     """呼叫 Gemini：先用低思考模式求快；主模型忙線或逾時就換備用模型。
     整個過程有總時間上限，時間快用完時每次呼叫只給剩下的秒數，保證準時回覆網頁。"""
     fast = _fast_config(config)
     last_err = None
-    models = [MODEL] + FALLBACK
+    models = list(dict.fromkeys((models or [MODEL]) + FALLBACK))   # 去掉重複
     start = time.time()
     for round_no in range(2):              # 全部模型都「立刻」被拒（忙線）的話，休息 2 秒再整輪試一次
         for model in models:
@@ -337,7 +338,7 @@ function pick(i){var f=i.files&&i.files[0];if(!f)return;small=null;
   c.toBlob(function(b){if(b&&b.size>1000)small=b},'image/jpeg',0.85)}catch(e){}};
  img.src=url}
 function slowHint(){var n=0;return setInterval(function(){n+=15;var s=document.getElementById('ls');
- if(n>=60)s.textContent='Google AI 目前比較忙，還在等回覆…（最多約 75 秒）';else if(n>=30)s.textContent='還在處理中，請再等一下…'},15000)}
+ if(n>=60)s.textContent='Google AI 目前比較忙，還在等回覆…';else if(n>=30)s.textContent='還在處理中，請再等一下…'},15000)}
 function showFail(msg){var l=document.getElementById('load');
  document.getElementById('lt').textContent=msg;document.getElementById('ls').innerHTML='';
  var b=document.createElement('button');b.className='btn';b.style.maxWidth='240px';b.textContent='回首頁重試';b.onclick=function(){location.href='/'};
@@ -347,20 +348,33 @@ function checkPhoto(f){var i=document.getElementById('photo');
  go(f,'正在看你的冰箱','上傳照片中…');
  if(!small||!window.fetch||!window.FormData){document.getElementById('ls').textContent='大約 10～30 秒';return true}  // 不支援就用原本的方式送出
  var fd=new FormData();fd.append('photo',small,'photo.jpg');
- var t0=Date.now(),h=slowHint(),tries=0,timedOut=false;
- document.getElementById('ls').textContent='大約 10～30 秒';
+ var t0=Date.now(),h=slowHint(),tries=0,fails=0;
+ document.getElementById('ls').textContent='上傳照片中…';
+ function done(html){clearInterval(h);document.open();document.write(html);document.close()}
+ function sec(){return Math.round((Date.now()-t0)/1000)}
+ function fail(msg){clearInterval(h);showFail(msg)}
+ // 先把照片送出去（伺服器立刻回一個工作編號），再每 2 秒問一次結果，避免長時間連線被切斷
  function send(){tries++;
-  var ctl=window.AbortController?new AbortController():null,t=setTimeout(function(){timedOut=true;if(ctl)ctl.abort()},Math.max(5000,110000-(Date.now()-t0)));
-  fetch('/recognize',{method:'POST',body:fd,signal:ctl?ctl.signal:undefined}).then(function(r){
-   if(r.status>=500)throw new Error('HTTP '+r.status);return r.text()}).then(function(html){
-   clearTimeout(t);clearInterval(h);document.open();document.write(html);document.close()
-  }).catch(function(e){clearTimeout(t);var sec=Math.round((Date.now()-t0)/1000);
-   // 連線中斷（例如手機切到別的 App、網路切換、網站剛好在更新）→ 自動再送一次
-   if(!timedOut&&tries<2&&sec<80){document.getElementById('ls').textContent='連線中斷，自動重新送出…';setTimeout(send,1500);return}
-   clearInterval(h);
-   if(timedOut)showFail('等了 '+sec+' 秒 AI 還沒有回應');
-   else showFail('連線中斷了（第 '+sec+' 秒）'+(e&&e.message?'：'+e.message:''));
-  })}
+  fetch('/recognize',{method:'POST',body:fd,headers:{'X-Async':'1'}}).then(function(r){
+   var ct=r.headers.get('Content-Type')||'';
+   if(r.status>=500)throw new Error('HTTP '+r.status);
+   if(ct.indexOf('json')<0)return r.text().then(done);       // 直接回了錯誤頁（例如太頻繁）
+   return r.json().then(function(d){document.getElementById('ls').textContent='AI 正在看照片，大約 5～20 秒';poll(d.job)})
+  }).catch(function(e){
+   if(tries<3&&sec()<60){document.getElementById('ls').textContent='連線中斷，自動重新送出…';setTimeout(send,1500);return}
+   fail('照片傳不上去（第 '+sec()+' 秒）'+(e&&e.message?'：'+e.message:''))})}
+ function poll(job){
+  if(sec()>110)return fail('等了 '+sec()+' 秒 AI 還沒有回應');
+  setTimeout(function(){
+   fetch('/recognize/status/'+job,{cache:'no-store'}).then(function(r){
+    if(r.status==404)throw new Error('gone');
+    var ct=r.headers.get('Content-Type')||'';
+    if(ct.indexOf('json')>=0)return r.json().then(function(){fails=0;poll(job)});
+    return r.text().then(done)
+   }).catch(function(e){
+    if(e&&e.message=='gone')return fail('網站剛重新啟動，請再試一次');
+    if(++fails>8)return fail('連線中斷了（第 '+sec()+' 秒）');
+    poll(job)})},2000)}
  send();
  return false}
 var list=[],exp={};
@@ -436,6 +450,64 @@ def manual():
     return render_template_string(PAGE, step="confirm", items="", manual=True)
 
 
+# 辨識比較久，改成「背景工作 + 網頁每 2 秒問一次結果」：
+# 每個請求都只要零點幾秒，不會被 Render、伺服器或手機瀏覽器的連線逾時切斷
+RECOGNIZE_MODELS = [m.strip() for m in os.environ.get(
+    "RECOGNIZE_MODELS", "gemini-3.5-flash-lite," + MODEL).split(",") if m.strip()]
+_jobs, _jobs_lock = {}, threading.Lock()
+
+
+def _prepare_photo(photo):
+    """讀取並縮小照片（長邊 768 像素），回傳 (bytes, mime) 或錯誤訊息字串。"""
+    raw = photo.read()
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img = img.convert("RGB")
+        img.thumbnail((768, 768))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=80)
+        data, mime = buf.getvalue(), "image/jpeg"
+    except Exception as e:
+        # 縮圖失敗就用原始檔案（Gemini 本身支援 HEIC 等格式）
+        if photo.mimetype not in ALLOWED_MIME:
+            print(f"[資安] 拒絕非圖片檔案：{photo.filename} {photo.mimetype}", flush=True)
+            return "請上傳圖片檔（JPG、PNG、HEIC 等）。"
+        print(f"[照片] 無法縮圖，改傳原檔：{photo.mimetype} {e}", flush=True)
+        data, mime = raw, photo.mimetype
+    if not data:
+        return "沒有收到照片，請重新選擇一次。"
+    print(f"[照片] 收到 {photo.filename} 原始 {len(raw) // 1024} KB → 送出 {len(data) // 1024} KB", flush=True)
+    return data, mime
+
+
+def _recognize(image_bytes, mime):
+    """呼叫 AI 辨識食材，回傳 (食材清單, 錯誤訊息)。"""
+    prompt = (
+        "請辨識這張冰箱照片裡看得到的食材。"
+        "只列出照片中清楚看得到的東西，不確定的不要列。"
+        '用 JSON 回答，格式：{"items": ["食材1", "食材2"]}，食材名稱用繁體中文。'
+    )
+    t0 = time.time()
+    try:
+        resp = call_ai(
+            contents=[types.Part.from_bytes(data=image_bytes, mime_type=mime), prompt],
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+            models=RECOGNIZE_MODELS,
+        )
+        items = json.loads(resp.text).get("items", [])
+        print(f"[辨識] 共 {time.time() - t0:.1f} 秒 食材={items}", flush=True)
+        return items, None
+    except Exception as e:
+        print(f"[辨識失敗] {time.time() - t0:.1f} 秒 {e}", flush=True)
+        return None, "辨識失敗：" + friendly(e)
+
+
+def _result_page(items, err):
+    if err:
+        return render_template_string(PAGE, step="upload", error=err)
+    return render_template_string(PAGE, step="confirm", items="\n".join(items))
+
+
 @app.route("/recognize", methods=["POST"])
 def recognize():
     # STEP 2：AI 辨識
@@ -444,45 +516,39 @@ def recognize():
     photo = request.files.get("photo")
     if not photo or not photo.filename:
         return render_template_string(PAGE, step="upload", error="請先拍照或選一張照片。"), 400
-    # 手機照片很大，先縮小到長邊 800 像素，加快上傳 AI 的速度、也比較省記憶體
-    raw = photo.read()
-    mime = "image/jpeg"
-    try:
-        img = Image.open(io.BytesIO(raw))
-        img = img.convert("RGB")
-        img.thumbnail((800, 800))
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
-        image_bytes = buf.getvalue()
-    except Exception as e:
-        # 縮圖失敗就用原始檔案（Gemini 本身支援 HEIC 等格式）
-        if photo.mimetype not in ALLOWED_MIME:
-            print(f"[資安] 拒絕非圖片檔案：{photo.filename} {photo.mimetype}", flush=True)
-            return render_template_string(PAGE, step="upload", error="請上傳圖片檔（JPG、PNG、HEIC 等）。"), 400
-        print(f"[照片] 無法縮圖，改傳原檔：{photo.mimetype} {e}", flush=True)
-        image_bytes, mime = raw, photo.mimetype
-    if not image_bytes:
-        return render_template_string(PAGE, step="upload", error="沒有收到照片，請重新選擇一次。")
-    print(f"[照片] 收到 {photo.filename} 原始 {len(raw) // 1024} KB → 送出 {len(image_bytes) // 1024} KB", flush=True)
-    prompt = (
-        "請辨識這張冰箱照片裡看得到的食材。"
-        "只列出照片中清楚看得到的東西，不確定的不要列。"
-        '用 JSON 回答，格式：{"items": ["食材1", "食材2"]}，食材名稱用繁體中文。'
-    )
-    try:
-        resp = call_ai(
-            contents=[
-                types.Part.from_bytes(data=image_bytes, mime_type=mime),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        items = json.loads(resp.text).get("items", [])
-        print(f"[辨識] 食材={items}", flush=True)
-    except Exception as e:
-        print(f"[辨識失敗] {e}", flush=True)
-        return render_template_string(PAGE, step="upload", error="辨識失敗：" + friendly(e))
-    return render_template_string(PAGE, step="confirm", items="\n".join(items))
+    got = _prepare_photo(photo)
+    if isinstance(got, str):
+        return render_template_string(PAGE, step="upload", error=got), 400
+    if request.headers.get("X-Async") != "1":       # 舊瀏覽器：照原本方式等結果
+        return _result_page(*_recognize(*got))
+    job = secrets.token_urlsafe(16)
+    now = time.time()
+    with _jobs_lock:
+        for k in [k for k, v in _jobs.items() if now - v["t"] > 600]:
+            del _jobs[k]                         # 清掉 10 分鐘前的舊工作
+        _jobs[job] = {"t": now, "res": None}
+
+    def work():
+        res = _recognize(*got)
+        with _jobs_lock:
+            if job in _jobs:
+                _jobs[job]["res"] = res
+    threading.Thread(target=work, daemon=True).start()
+    return {"job": job}
+
+
+@app.route("/recognize/status/<job>")
+def recognize_status(job):
+    with _jobs_lock:
+        j = _jobs.get(job)
+        res = j and j["res"]
+        if res:
+            del _jobs[job]
+    if not j:
+        return {"error": "gone"}, 404
+    if not res:
+        return {"done": False}
+    return _result_page(*res)
 
 
 @app.route("/recipe", methods=["POST"])
