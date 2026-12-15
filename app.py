@@ -24,36 +24,59 @@ MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")   # 可在 Render �
 # 主要模型忙線時改用的備用模型（用逗號分隔，可在 Render 環境變數 GEMINI_FALLBACK 修改）
 FALLBACK = [m.strip() for m in os.environ.get("GEMINI_FALLBACK", "gemini-3.8-flash").split(",") if m.strip()]
 
-# 每次呼叫 AI 最多等 30 秒，避免一直轉圈圈
-client = genai.Client(api_key=API_KEY, http_options=types.HttpOptions(timeout=30000))
+# 伺服器這一端最多等 AI 75 秒就一定回覆（網頁那端最多等 110 秒），
+# 這樣就算 AI 很慢，也會顯示真正的原因（忙線／額度用完／逾時），而不是網頁自己放棄
+TOTAL_BUDGET = 75
+PER_CALL_MAX = 45      # 單次呼叫最多等 45 秒；比 30 秒寬鬆，避免慢一點的正常回覆被中途砍掉
+client = genai.Client(api_key=API_KEY, http_options=types.HttpOptions(timeout=PER_CALL_MAX * 1000))
+
+
+def _with(config, **update):
+    """在設定上加入欄位（思考程度、逾時），套件不支援就維持原設定。"""
+    try:
+        if config is None:
+            return types.GenerateContentConfig(**update)
+        return config.model_copy(update=update)
+    except Exception:
+        return config
 
 
 def _fast_config(config):
-    """加上「低思考」設定，讓模型少想一點、回得快一點。套件不支援就維持原設定。"""
+    """加上「低思考」設定，讓模型少想一點、回得快一點。"""
     try:
         level = getattr(types, "ThinkingLevel", None)
         tc = types.ThinkingConfig(thinking_level=level.LOW if level else "low")
-        if config is None:
-            return types.GenerateContentConfig(thinking_config=tc)
-        return config.model_copy(update={"thinking_config": tc})
+    except Exception:
+        return config
+    return _with(config, thinking_config=tc)
+
+
+def _timeout_config(config, seconds):
+    """讓這一次呼叫最多只等 seconds 秒（剩多少時間就給多少）。"""
+    try:
+        return _with(config, http_options=types.HttpOptions(timeout=int(seconds * 1000)))
     except Exception:
         return config
 
 
 def call_ai(contents, config=None):
-    """呼叫 Gemini：先用低思考模式求快；主模型忙線（503/429）就立刻換備用模型，不再原地等待。"""
+    """呼叫 Gemini：先用低思考模式求快；主模型忙線或逾時就換備用模型。
+    整個過程有總時間上限，時間快用完時每次呼叫只給剩下的秒數，保證準時回覆網頁。"""
     fast = _fast_config(config)
     last_err = None
     models = [MODEL] + FALLBACK
     start = time.time()
-    for round_no in range(2):              # 全部模型都忙的話，休息 2 秒再整輪試一次
+    for round_no in range(2):              # 全部模型都「立刻」被拒（忙線）的話，休息 2 秒再整輪試一次
         for model in models:
             for cfg in ([fast, config] if fast is not config else [config]):
-                if time.time() - start > 90:      # 總共超過 90 秒就放棄，避免頁面一直轉圈圈
+                left = TOTAL_BUDGET - (time.time() - start)
+                if left < 8:               # 剩不到 8 秒，再試也來不及，直接回報
                     raise last_err or TimeoutError("AI 回應逾時")
                 t0 = time.time()
                 try:
-                    resp = client.models.generate_content(model=model, contents=contents, config=cfg)
+                    resp = client.models.generate_content(
+                        model=model, contents=contents,
+                        config=_timeout_config(cfg, min(PER_CALL_MAX, left)))
                     print(f"[AI] 使用模型={model} 耗時 {time.time() - t0:.1f} 秒", flush=True)
                     return resp
                 except Exception as e:
@@ -314,7 +337,7 @@ function pick(i){var f=i.files&&i.files[0];if(!f)return;small=null;
   c.toBlob(function(b){if(b&&b.size>1000)small=b},'image/jpeg',0.85)}catch(e){}};
  img.src=url}
 function slowHint(){var n=0;return setInterval(function(){n+=15;var s=document.getElementById('ls');
- if(n>=60)s.textContent='Google AI 目前比較忙，還在等回覆…（最多約 90 秒）';else if(n>=30)s.textContent='還在處理中，請再等一下…'},15000)}
+ if(n>=60)s.textContent='Google AI 目前比較忙，還在等回覆…（最多約 75 秒）';else if(n>=30)s.textContent='還在處理中，請再等一下…'},15000)}
 function showFail(msg){var l=document.getElementById('load');
  document.getElementById('lt').textContent=msg;document.getElementById('ls').innerHTML='';
  var b=document.createElement('button');b.className='btn';b.style.maxWidth='240px';b.textContent='回首頁重試';b.onclick=function(){location.href='/'};
