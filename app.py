@@ -347,11 +347,21 @@ function checkPhoto(f){var i=document.getElementById('photo');
  go(f,'正在看你的冰箱','上傳照片中…');
  if(!small||!window.fetch||!window.FormData){document.getElementById('ls').textContent='大約 10～30 秒';return true}  // 不支援就用原本的方式送出
  var fd=new FormData();fd.append('photo',small,'photo.jpg');
- var ctl=window.AbortController?new AbortController():null,t=setTimeout(function(){if(ctl)ctl.abort()},110000),h=slowHint();
+ var t0=Date.now(),h=slowHint(),tries=0,timedOut=false;
  document.getElementById('ls').textContent='大約 10～30 秒';
- fetch('/recognize',{method:'POST',body:fd,signal:ctl?ctl.signal:undefined}).then(function(r){return r.text()}).then(function(html){
-  clearTimeout(t);clearInterval(h);document.open();document.write(html);document.close()
- }).catch(function(){clearTimeout(t);clearInterval(h);showFail('等太久了，網路或 AI 沒有回應')});
+ function send(){tries++;
+  var ctl=window.AbortController?new AbortController():null,t=setTimeout(function(){timedOut=true;if(ctl)ctl.abort()},Math.max(5000,110000-(Date.now()-t0)));
+  fetch('/recognize',{method:'POST',body:fd,signal:ctl?ctl.signal:undefined}).then(function(r){
+   if(r.status>=500)throw new Error('HTTP '+r.status);return r.text()}).then(function(html){
+   clearTimeout(t);clearInterval(h);document.open();document.write(html);document.close()
+  }).catch(function(e){clearTimeout(t);var sec=Math.round((Date.now()-t0)/1000);
+   // 連線中斷（例如手機切到別的 App、網路切換、網站剛好在更新）→ 自動再送一次
+   if(!timedOut&&tries<2&&sec<80){document.getElementById('ls').textContent='連線中斷，自動重新送出…';setTimeout(send,1500);return}
+   clearInterval(h);
+   if(timedOut)showFail('等了 '+sec+' 秒 AI 還沒有回應');
+   else showFail('連線中斷了（第 '+sec+' 秒）'+(e&&e.message?'：'+e.message:''));
+  })}
+ send();
  return false}
 var list=[],exp={};
 function draw(){var c=document.getElementById('chips');if(!c)return;c.innerHTML='';
