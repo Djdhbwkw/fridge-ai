@@ -98,7 +98,7 @@ def friendly(e):
         return "AI 目前使用人數太多，請過 1 分鐘再試一次。"
     if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
         return "今天的免費使用次數可能用完了，請稍後再試。"
-    if "timed out" in msg.lower() or "timeout" in msg.lower() or "逾時" in msg:
+    if "504" in msg or "DEADLINE_EXCEEDED" in msg or "timed out" in msg.lower() or "timeout" in msg.lower() or "逾時" in msg:
         return "AI 回應太慢，請再試一次。"
     if "API_KEY" in msg or "API key" in msg or "leaked" in msg.lower() or "PERMISSION_DENIED" in msg or "403" in msg:
         return "AI 金鑰無效或被 Google 停用了，需要到 AI Studio 產生新金鑰，更新 Render 的 GEMINI_API_KEY。（錯誤代碼 KEY）"
@@ -349,30 +349,24 @@ function showFail(msg){var l=document.getElementById('load');
  document.getElementById('lt').textContent=msg;document.getElementById('ls').innerHTML='';
  var b=document.createElement('button');b.className='btn';b.style.maxWidth='240px';b.textContent='回首頁重試';b.onclick=function(){location.href='/'};
  document.getElementById('ls').appendChild(b);l.querySelector('.bar').style.display='none'}
-function checkPhoto(f){var i=document.getElementById('photo');
- if(!i.files||!i.files[0]){alert('請先拍照或選一張照片');return false}
- go(f,'正在看你的冰箱','上傳照片中…');
- if(!small||!window.fetch||!window.FormData){document.getElementById('ls').textContent='大約 10～30 秒';return true}  // 不支援就用原本的方式送出
- var fd=new FormData();fd.append('photo',small,'photo.jpg');
- var t0=Date.now(),h=slowHint(),tries=0,fails=0;
- document.getElementById('ls').textContent='上傳照片中…';
+// 先把資料送出去（伺服器立刻回一個工作編號），再每 2 秒問一次結果，避免長時間連線被切斷
+function runJob(url,body,waitMsg){var t0=Date.now(),h=slowHint(),tries=0,fails=0;
  function done(html){clearInterval(h);document.open();document.write(html);document.close()}
  function sec(){return Math.round((Date.now()-t0)/1000)}
  function fail(msg){clearInterval(h);showFail(msg)}
- // 先把照片送出去（伺服器立刻回一個工作編號），再每 2 秒問一次結果，避免長時間連線被切斷
  function send(){tries++;
-  fetch('/recognize',{method:'POST',body:fd,headers:{'X-Async':'1'}}).then(function(r){
+  fetch(url,{method:'POST',body:body,headers:{'X-Async':'1'}}).then(function(r){
    var ct=r.headers.get('Content-Type')||'';
    if(r.status>=500)throw new Error('HTTP '+r.status);
    if(ct.indexOf('json')<0)return r.text().then(done);       // 直接回了錯誤頁（例如太頻繁）
-   return r.json().then(function(d){document.getElementById('ls').textContent='AI 正在看照片，大約 5～20 秒';poll(d.job)})
+   return r.json().then(function(d){document.getElementById('ls').textContent=waitMsg;poll(d.job)})
   }).catch(function(e){
    if(tries<3&&sec()<60){document.getElementById('ls').textContent='連線中斷，自動重新送出…';setTimeout(send,1500);return}
-   fail('照片傳不上去（第 '+sec()+' 秒）'+(e&&e.message?'：'+e.message:''))})}
+   fail('資料傳不上去（第 '+sec()+' 秒）'+(e&&e.message?'：'+e.message:''))})}
  function poll(job){
   if(sec()>110)return fail('等了 '+sec()+' 秒 AI 還沒有回應');
   setTimeout(function(){
-   fetch('/recognize/status/'+job,{cache:'no-store'}).then(function(r){
+   fetch('/job/'+job,{cache:'no-store'}).then(function(r){
     if(r.status==404)throw new Error('gone');
     var ct=r.headers.get('Content-Type')||'';
     if(ct.indexOf('json')>=0)return r.json().then(function(){fails=0;poll(job)});
@@ -381,7 +375,13 @@ function checkPhoto(f){var i=document.getElementById('photo');
     if(e&&e.message=='gone')return fail('網站剛重新啟動，請再試一次');
     if(++fails>8)return fail('連線中斷了（第 '+sec()+' 秒）');
     poll(job)})},2000)}
- send();
+ send()}
+function checkPhoto(f){var i=document.getElementById('photo');
+ if(!i.files||!i.files[0]){alert('請先拍照或選一張照片');return false}
+ go(f,'正在看你的冰箱','上傳照片中…');
+ if(!small||!window.fetch||!window.FormData){document.getElementById('ls').textContent='大約 10～30 秒';return true}  // 不支援就用原本的方式送出
+ var fd=new FormData();fd.append('photo',small,'photo.jpg');
+ runJob('/recognize',fd,'AI 正在看照片，大約 5～20 秒');
  return false}
 var list=[],exp={};
 function draw(){var c=document.getElementById('chips');if(!c)return;c.innerHTML='';
@@ -395,7 +395,9 @@ function tag(t){var p=document.getElementById('pref');if(p.value.indexOf(t)<0)p.
 function submitRecipe(f){var ni=document.getElementById('newItem');if(ni&&ni.value.trim())addItem();if(!list.length){alert('請至少保留一樣食材');return false}
  document.getElementById('items').value=list.join('\n');
  document.getElementById('expiring').value=list.filter(function(n){return exp[n]}).join(', ');
- slowHint();return go(f,'正在想今天煮什麼','大約 10～40 秒')}
+ go(f,'正在想今天煮什麼','送出中…');
+ if(!window.fetch||!window.FormData)return true;   // 不支援就用原本的方式送出
+ runJob('/recipe',new URLSearchParams(new FormData(f)),'AI 正在想食譜，大約 10～30 秒');return false}
 (function(){var t=document.getElementById('items');if(t){list=t.value.split('\n').map(function(s){return s.trim()}).filter(Boolean);draw()}
  var r=document.getElementById('recipe');if(!r)return;
  var kids=Array.prototype.slice.call(r.childNodes),cur=null,intro=document.createElement('div'),book=document.createElement('div');
@@ -460,6 +462,8 @@ def manual():
 # 每個請求都只要零點幾秒，不會被 Render、伺服器或手機瀏覽器的連線逾時切斷
 RECOGNIZE_MODELS = [m.strip() for m in os.environ.get(
     "RECOGNIZE_MODELS", "gemini-3.5-flash-lite," + MODEL).split(",") if m.strip()]
+RECIPE_MODELS = [m.strip() for m in os.environ.get(
+    "RECIPE_MODELS", "gemini-3.5-flash-lite," + MODEL).split(",") if m.strip()]
 _jobs, _jobs_lock = {}, threading.Lock()
 
 
@@ -508,10 +512,34 @@ def _recognize(image_bytes, mime):
         return None, "辨識失敗：" + friendly(e)
 
 
-def _result_page(items, err):
+def _recognize_page(image_bytes, mime):
+    """辨識並回傳「要顯示的頁面參數」（在背景執行，不能直接產生網頁）。"""
+    items, err = _recognize(image_bytes, mime)
     if err:
-        return render_template_string(PAGE, step="upload", error=err)
-    return render_template_string(PAGE, step="confirm", items="\n".join(items))
+        return dict(step="upload", error=err)
+    return dict(step="confirm", items="\n".join(items))
+
+
+def _start_job(fn, *args):
+    """在背景執行 fn，回傳工作編號；網頁再用 /job/<編號> 問結果。"""
+    job = secrets.token_urlsafe(16)
+    now = time.time()
+    with _jobs_lock:
+        for k in [k for k, v in _jobs.items() if now - v["t"] > 600]:
+            del _jobs[k]                         # 清掉 10 分鐘前的舊工作
+        _jobs[job] = {"t": now, "res": None}
+
+    def work():
+        try:
+            res = fn(*args)
+        except Exception as e:                   # 保險：背景出錯也要讓網頁知道
+            print(f"[背景工作失敗] {e}", flush=True)
+            res = dict(step="upload", error="系統暫時發生問題，請稍後再試。")
+        with _jobs_lock:
+            if job in _jobs:
+                _jobs[job]["res"] = res
+    threading.Thread(target=work, daemon=True).start()
+    return {"job": job}
 
 
 @app.route("/recognize", methods=["POST"])
@@ -526,25 +554,13 @@ def recognize():
     if isinstance(got, str):
         return render_template_string(PAGE, step="upload", error=got), 400
     if request.headers.get("X-Async") != "1":       # 舊瀏覽器：照原本方式等結果
-        return _result_page(*_recognize(*got))
-    job = secrets.token_urlsafe(16)
-    now = time.time()
-    with _jobs_lock:
-        for k in [k for k, v in _jobs.items() if now - v["t"] > 600]:
-            del _jobs[k]                         # 清掉 10 分鐘前的舊工作
-        _jobs[job] = {"t": now, "res": None}
-
-    def work():
-        res = _recognize(*got)
-        with _jobs_lock:
-            if job in _jobs:
-                _jobs[job]["res"] = res
-    threading.Thread(target=work, daemon=True).start()
-    return {"job": job}
+        return render_template_string(PAGE, **_recognize_page(*got))
+    return _start_job(_recognize_page, *got)
 
 
+@app.route("/job/<job>")
 @app.route("/recognize/status/<job>")
-def recognize_status(job):
+def job_status(job):
     with _jobs_lock:
         j = _jobs.get(job)
         res = j and j["res"]
@@ -554,7 +570,7 @@ def recognize_status(job):
         return {"error": "gone"}, 404
     if not res:
         return {"done": False}
-    return _result_page(*res)
+    return render_template_string(PAGE, **res)
 
 
 @app.route("/recipe", methods=["POST"])
@@ -601,16 +617,22 @@ def recipe():
 1. …
 最後用一句話說明「這次沒用到的食材」可以怎麼保存或下次怎麼用（如果全部都用到就不用寫）。"""
     print(f"[生成食譜] 食材={items} 即期品={expiring} 需求={pref}", flush=True)
+    if request.headers.get("X-Async") != "1":       # 舊瀏覽器：照原本方式等結果
+        return render_template_string(PAGE, **_recipe_page(prompt))
+    return _start_job(_recipe_page, prompt)
+
+
+def _recipe_page(prompt):
+    t0 = time.time()
     try:
-        resp = call_ai(contents=prompt)
+        resp = call_ai(contents=prompt, models=RECIPE_MODELS)
         text = resp.text
-        print(f"[生成完成] 共 {len(text)} 字", flush=True)
+        print(f"[生成完成] {time.time() - t0:.1f} 秒 共 {len(text)} 字", flush=True)
     except Exception as e:
         text = "生成失敗：" + friendly(e)
-        print(f"[生成失敗] {e}", flush=True)
+        print(f"[生成失敗] {time.time() - t0:.1f} 秒 {e}", flush=True)
     # AI 回的是 Markdown（### 標題、**粗體**），轉成網頁格式；先跳脫 HTML 避免被插入惡意內容
-    recipe_html = safe_html(text)
-    return render_template_string(PAGE, step="recipe", recipe=recipe_html)
+    return dict(step="recipe", recipe=safe_html(text))
 
 
 if __name__ == "__main__":
